@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>Volumetric Planet (Zero Dependencies)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  body {
+    background: radial-gradient(circle at center, #1b2234 0%, #090b10 100%);
+    color: #e6edf3;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  .hud-top {
+    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 14px; background: rgba(15, 20, 30, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 20px;
+    padding: 8px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px;
+    backdrop-filter: blur(6px);
+  }
+  .hud-top span { color: #7ee787; }
+  .toast {
+    position: fixed; top: 60px; left: 50%; transform: translateX(-50%);
+    background: rgba(15, 20, 30, 0.8); border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 5px 12px; border-radius: 12px; font-size: 12px; opacity: 0;
+    transition: opacity 0.25s; pointer-events: none;
+  }
+  .hud-bottom {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 10px;
+  }
+  button {
+    background: rgba(22, 28, 42, 0.85); color: #e6edf3;
+    border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px;
+    padding: 12px 18px; font-size: 13px; font-weight: 700; cursor: pointer;
+    backdrop-filter: blur(6px); transition: transform 0.1s, background 0.15s;
+  }
+  button:active { transform: scale(0.95); }
+  button.active { background: #2f81f7; border-color: #79c0ff; color: #fff; }
+  .hint {
+    position: fixed; bottom: 76px; width: 100%; text-align: center;
+    font-size: 11px; color: rgba(230, 237, 243, 0.55); pointer-events: none;
+  }
+</style>
+</head>
+<body>
+
+<div class="hud-top">
+  <div>IRON: <span id="iron">0</span></div>
+  <div>ICE: <span id="ice">0</span></div>
+  <div>TRIS: <span id="tris">0</span></div>
+</div>
+
+<div class="toast" id="toast">Mined</div>
+<div class="hint">Drag to orbit • Tap planet to deform • Pinch/Scroll to zoom</div>
+
+<div class="hud-bottom">
+  <button id="btn-mine" class="active">⛏ MINE</button>
+  <button id="btn-build">🧱 BUILD</button>
+  <button id="btn-reset">↺ RESET</button>
+</div>
+
+<canvas id="gl"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById("gl");
+  const gl = canvas.getContext("webgl", { antialias: true });
+  if (!gl) return alert("WebGL not supported");
+
+  const N = 32;
+  const HALF = N / 2;
+  const grid = new Float32Array(N * N * N);
+  const idx = (x, y, z) => x + N * (y + N * z);
+
+  function noise3D(x, y, z) {
+    return (
+      Math.sin(x * 0.45) * Math.cos(y * 0.45) +
+      Math.sin(y * 0.45) * Math.cos(z * 0.45) +
+      Math.sin(z * 0.45) * Math.cos(x * 0.45)
+    ) * 0.75;
+  }
+
+  function resetPlanet() {
+    const radius = 10.5;
+    for (let z = 0; z < N; z++) {
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const dx = x - HALF, dy = y - HALF, dz = z - HALF;
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          grid[idx(x, y, z)] = dist - radius + noise3D(dx, dy, dz);
+        }
+      }
+    }
+  }
+
+  const vertMap = new Int32Array(N * N * N);
+  const cubeEdges = [
+    [0,1],[2,3],[4,5],[6,7],
+    [0,2],[1,3],[4,6],[5,7],
+    [0,4],[1,5],[2,6],[3,7]
+  ];
+  const cornerOffsets = [
+    [0,0,0],[1,0,0],[0,1,0],[1,1,0],
+    [0,0,1],[1,0,1],[0,1,1],[1,1,1]
+  ];
+
+  function buildMesh() {
+    vertMap.fill(-1);
+    const verts = [];
+    const indices = [];
+    const d = new Float32Array(8);
+
+    for (let z = 0; z < N - 1; z++) {
+      for (let y = 0; y < N - 1; y++) {
+        for (let x = 0; x < N - 1; x++) {
+          let mask = 0;
+          for (let i = 0; i < 8; i++) {
+            const [ox, oy, oz] = cornerOffsets[i];
+            const val = grid[idx(x + ox, y + oy, z + oz)];
+            d[i] = val;
+            if (val < 0) mask |= (1 << i);
+          }
+          if (mask === 0 || mask === 255) continue;
+
+          let px = 0, py = 0, pz = 0, count = 0;
+          for (let e = 0; e < 12; e++) {
+            const [c1, c2] = cubeEdges[e];
+            if ((d[c1] < 0) !== (d[c2] < 0)) {
+              const t = d[c1] / (d[c1] - d[c2]);
+              const [x1, y1, z1] = cornerOffsets[c1];
+              const [x2, y2, z2] = cornerOffsets[c2];
+              px += x1 + t * (x2 - x1);
+              py += y1 + t * (y2 - y1);
+              pz += z1 + t * (z2 - z1);
+              count++;
+            }
+          }
+          vertMap[idx(x, y, z)] = verts.length / 3;
+          verts.push(x + px / count - HALF, y + py / count - HALF, z + pz / count - HALF);
+        }
+      }
+    }
+
+    const addQuad = (a, b, c, e, flip) => {
+      if (a < 0 || b < 0 || c < 0 || e < 0) return;
+      if (flip) {
+        indices.push(a, c, b, a, e, c);
+      } else {
+        indices.push(a, b, c, a, c, e);
+      }
+    };
+
+    for (let z = 1; z < N - 1; z++) {
+      for (let y = 1; y < N - 1; y++) {
+        for (let x = 1; x < N - 1; x++) {
+          const d0 = grid[idx(x, y, z)];
+          const dx = grid[idx(x + 1, y, z)];
+          const dy = grid[idx(x, y + 1, z)];
+          const dz = grid[idx(x, y, z + 1)];
+
+          if ((d0 < 0) !== (dx < 0)) {
+            addQuad(
+              vertMap[idx(x, y - 1, z - 1)], vertMap[idx(x, y, z - 1)],
+              vertMap[idx(x, y, z)], vertMap[idx(x, y - 1, z)], d0 >= 0
+            );
+          }
+          if ((d0 < 0) !== (dy < 0)) {
+            addQuad(
+              vertMap[idx(x - 1, y, z - 1)], vertMap[idx(x - 1, y, z)],
+              vertMap[idx(x, y, z)], vertMap[idx(x, y, z - 1)], d0 >= 0
+            );
+          }
+          if ((d0 < 0) !== (dz < 0)) {
+            addQuad(
+              vertMap[idx(x - 1, y - 1, z)], vertMap[idx(x, y - 1, z)],
+              vertMap[idx(x, y, z)], vertMap[idx(x - 1, y, z)], d0 >= 0
+            );
+          }
+        }
+      }
+    }
+
+    const triCount = indices.length / 3;
+    const posData = new Float32Array(indices.length * 3);
+    const normData = new Float32Array(indices.length * 3);
+    const colData = new Float32Array(indices.length * 3);
+
+    for (let i = 0; i < indices.length; i += 3) {
+      const i0 = indices[i] * 3, i1 = indices[i + 1] * 3, i2 = indices[i + 2] * 3;
+      const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
+      const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
+      const cx = verts[i2], cy = verts[i2 + 1], cz = verts[i2 + 2];
+
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+
+      const pts = [[ax, ay, az], [bx, by, bz], [cx, cy, cz]];
+      for (let k = 0; k < 3; k++) {
+        const o = (i + k) * 3;
+        const [px, py, pz] = pts[k];
+        posData[o] = px; posData[o + 1] = py; posData[o + 2] = pz;
+        normData[o] = nx; normData[o + 1] = ny; normData[o + 2] = nz;
+
+        const r = Math.hypot(px, py, pz);
+        const t = Math.max(0, Math.min(1, (r - 5.5) / 6.0));
+        colData[o]     = 0.55 * (1 - t) + 0.62 * t;
+        colData[o + 1] = 0.36 * (1 - t) + 0.68 * t;
+        colData[o + 2] = 0.28 * (1 - t) + 0.78 * t;
+      }
+    }
+
+    document.getElementById("tris").textContent = triCount;
+    return { posData, normData, colData, count: indices.length };
+  }
+
+  const vsSource = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    attribute vec3 aCol;
+    uniform mat4 uMVP;
+    varying vec3 vNorm;
+    varying vec3 vCol;
+    void main() {
+      vNorm = aNorm;
+      vCol = aCol;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+    }
+  `;
+  const fsSource = `
+    precision mediump float;
+    varying vec3 vNorm;
+    varying vec3 vCol;
+    void main() {
+      vec3 lightDir = normalize(vec3(0.6, 0.85, 0.5));
+      float diff = max(dot(normalize(vNorm), lightDir), 0.0);
+      float rim = 1.0 - max(dot(normalize(vNorm), vec3(0.0, 0.0, 1.0)), 0.0);
+      vec3 color = vCol * (0.28 + diff * 0.82) + vec3(0.12, 0.16, 0.24) * pow(rim, 2.0);
+      gl_FragColor = vec4(color, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, vsSource));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, fsSource));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const posBuf = gl.createBuffer();
+  const normBuf = gl.createBuffer();
+  const colBuf = gl.createBuffer();
+  const aPos = gl.getAttribLocation(prog, "aPos");
+  const aNorm = gl.getAttribLocation(prog, "aNorm");
+  const aCol = gl.getAttribLocation(prog, "aCol");
+  const uMVP = gl.getUniformLocation(prog, "uMVP");
+  gl.enableVertexAttribArray(aPos);
+  gl.enableVertexAttribArray(aNorm);
+  gl.enableVertexAttribArray(aCol);
+
+  let vertexCount = 0;
+  function uploadMesh() {
+    const mesh = buildMesh();
+    vertexCount = mesh.count;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.posData, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.normData, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.colData, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+  }
+
+  function perspective(fov, aspect, near, far) {
+    const f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0
+    ]);
+  }
+
+  function lookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let len = Math.hypot(zx, zy, zz); zx /= len; zy /= len; zz /= len;
+    let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz); xx /= len; xy /= len; xz /= len;
+    let yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1
+    ]);
+  }
+
+  function multiply(a, b) {
+    const out = new Float32Array(16);
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) {
+        out[j * 4 + i] =
+          a[i] * b[j * 4] + a[i + 4] * b[j * 4 + 1] +
+          a[i + 8] * b[j * 4 + 2] + a[i + 12] * b[j * 4 + 3];
+      }
+    }
+    return out;
+  }
+
+  function invert(m) {
+    const inv = new Float32Array(16);
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+    let det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    for (let i = 0; i < 16; i++) inv[i] /= det;
+    return inv;
+  }
+
+  function unproject(ndcX, ndcY, ndcZ, invMVP) {
+    const x = invMVP[0]*ndcX + invMVP[4]*ndcY + invMVP[8]*ndcZ + invMVP[12];
+    const y = invMVP[1]*ndcX + invMVP[5]*ndcY + invMVP[9]*ndcZ + invMVP[13];
+    const z = invMVP[2]*ndcX + invMVP[6]*ndcY + invMVP[10]*ndcZ + invMVP[14];
+    const w = invMVP[3]*ndcX + invMVP[7]*ndcY + invMVP[11]*ndcZ + invMVP[15];
+    return [x / w, y / w, z / w];
+  }
+
+  let mode = "mine";
+  let iron = 0, ice = 0;
+  let currentMVP = new Float32Array(16);
+
+  function showToast(msg) {
+    const t = document.getElementById("toast");
+    t.textContent = msg;
+    t.style.opacity = 1;
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => (t.style.opacity = 0), 900);
+  }
+
+  function sampleVoxel(wx, wy, wz) {
+    const gx = Math.round(wx + HALF);
+    const gy = Math.round(wy + HALF);
+    const gz = Math.round(wz + HALF);
+    if (gx < 1 || gx >= N - 1 || gy < 1 || gy >= N - 1 || gz < 1 || gz >= N - 1) return 10;
+    return grid[idx(gx, gy, gz)];
+  }
+
+  function deformAtScreen(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const invMVP = invert(currentMVP);
+
+    const pNear = unproject(ndcX, ndcY, -1, invMVP);
+    const pFar  = unproject(ndcX, ndcY,  1, invMVP);
+    let dx = pFar[0] - pNear[0], dy = pFar[1] - pNear[1], dz = pFar[2] - pNear[2];
+    const len = Math.hypot(dx, dy, dz);
+    dx /= len; dy /= len; dz /= len;
+
+    for (let t = 0; t < 60; t += 0.25) {
+      const hx = pNear[0] + dx * t;
+      const hy = pNear[1] + dy * t;
+      const hz = pNear[2] + dz * t;
+
+      if (sampleVoxel(hx, hy, hz) < 0) {
+        const cx = hx + HALF, cy = hy + HALF, cz = hz + HALF;
+        const brushR = 2.6;
+        const delta = mode === "mine" ? 2.4 : -2.4;
+
+        for (let z = 1; z < N - 1; z++) {
+          for (let y = 1; y < N - 1; y++) {
+            for (let x = 1; x < N - 1; x++) {
+              const dist = Math.hypot(x - cx, y - cy, z - cz);
+              if (dist < brushR) {
+                const falloff = 1 - dist / brushR;
+                grid[idx(x, y, z)] += delta * falloff;
+              }
+            }
+          }
+        }
+
+        if (mode === "mine") {
+          const r = Math.hypot(hx, hy, hz);
+          if (r > 8.5) ice += 2; else iron += 3;
+          document.getElementById("ice").textContent = ice;
+          document.getElementById("iron").textContent = iron;
+          showToast("Mined");
+        } else {
+          showToast("Built");
+        }
+
+        uploadMesh();
+        return;
+      }
+    }
+  }
+
+  let yaw = 0.6, pitch = 0.35, radius = 32;
+  let dragging = false, moved = false, lastX = 0, lastY = 0, pinchDist = 0;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    moved = false;
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    if (Math.hypot(dx, dy) > 5) moved = true;
+    yaw -= dx * 0.008;
+    pitch = Math.max(-1.45, Math.min(1.45, pitch + dy * 0.008));
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+
+  window.addEventListener("pointerup", (e) => {
+    if (dragging && !moved) deformAtScreen(e.clientX, e.clientY);
+    dragging = false;
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    radius = Math.max(18, Math.min(55, radius + e.deltaY * 0.02));
+  }, { passive: true });
+
+  canvas.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 2) {
+      const d = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      if (pinchDist > 0) radius = Math.max(18, Math.min(55, radius - (d - pinchDist) * 0.06));
+      pinchDist = d;
+    }
+  }, { passive: true });
+  canvas.addEventListener("touchend", () => { pinchDist = 0; });
+
+  const btnMine = document.getElementById("btn-mine");
+  const btnBuild = document.getElementById("btn-build");
+  btnMine.onclick = () => { mode = "mine"; btnMine.classList.add("active"); btnBuild.classList.remove("active"); };
+  btnBuild.onclick = () => { mode = "build"; btnBuild.classList.add("active"); btnMine.classList.remove("active"); };
+  document.getElementById("btn-reset").onclick = () => { resetPlanet(); uploadMesh(); showToast("Planet Reset"); };
+
+  function render() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.floor(canvas.clientWidth * dpr);
+    const h = Math.floor(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const eye = [
+      radius * Math.cos(pitch) * Math.sin(yaw),
+      radius * Math.sin(pitch),
+      radius * Math.cos(pitch) * Math.cos(yaw)
+    ];
+    const proj = perspective(Math.PI / 4, w / h, 0.1, 150);
+    const view = lookAt(eye, [0, 0, 0], [0, 1, 0]);
+    currentMVP = multiply(proj, view);
+
+    gl.uniformMatrix4fv(uMVP, false, currentMVP);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+    requestAnimationFrame(render);
+  }
+
+  resetPlanet();
+  uploadMesh();
+  render();
+})();
+</script>
+</body>
+</html>

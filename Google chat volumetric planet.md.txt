@@ -1,0 +1,51 @@
+No, this is a real mobile prototype shared by an indie developer on Reddit. [1]
+
+Genuine Indie Project: The screenshot comes from a legitimate post on r/proceduralgeneration (crossposted from r/SoloDevelopment) by user u/Narrow-Ad-4200.
+
+Technical Feasibility: Running volumetric terrain (such as marching cubes or voxel-based planetary surfaces) in a mobile browser is completely possible using WebGL or WebGPU, especially with low-poly geometry, basic lighting, and small chunk sizes like those shown in the demo.
+
+Local File Loading: The content://media/external/... URL in the nested browser bar simply indicates the developer opened a local HTML file directly from their Android phone's storage to test the build. [1]
+
+If you are looking to build something similar or evaluate the tech, let me know if you want to explore:
+
+WebGL/Three.js volumetric terrain techniques for mobile
+
+Performance optimization for voxel planets on low-end devices
+
+
+
+It runs on mobile by aggressively stripping away the heavy features that bring high-end desktop GPUs to their knees.
+While full-scale AAA voxel games (like No Man's Sky or Space Engineers) demand massive desktop power, a stripped-down browser prototype avoids those bottlenecks entirely through a few smart trade-offs:
+• Low Resolution & Small Scale: The prototype uses a tiny, low-resolution grid (very large voxels) rather than fine, detailed terrain, meaning the phone only calculates a fraction of the triangles.
+• Flat Shading & No Textures: The surface uses basic vertex colors and simple lighting without complex PBR textures, normal maps, or real-time global illumination.
+• Localized Chunk Updates: When mining, the engine only recalculates the single small chunk being modified rather than rebuilding the entire planet.
+• No Heavy Physics or Collisions: Mobile demos typically skip complex rigid-body physics, destructible structural integrity, or thousands of active entities.
+• Modern Mobile GPUs: Current smartphone chips and mobile WebGL/WebGPU implementations are surprisingly capable of handling basic compute and triangle rendering as long as draw calls stay low.
+In short, it isn't running a heavy PC engine on a phone—it's running a ultra-lightweight mathematical mesh generator tailored specifically to fit inside mobile hardware limits.
+If you are curious about the technical side, let me know if you'd like to dive into:
+• Marching Cubes vs. Dual Contouring for mobile performance
+• Chunking and LOD (Level of Detail) tricks used in planetary engines
+
+
+The algorithm powering it is called Naive Surface Nets, paired with a 3D Signed Distance Field (SDF).
+
+Instead of pushing millions of polygons like a heavy PC engine, it uses a few clever math shortcuts that run effortlessly on a phone CPU:
+
+A Tiny Grid of Numbers (SDF): The entire planet is stored in a 32 × 32 × 32 array—only 32,768 numbers total. Negative numbers mean solid ground, and positive numbers mean empty air.
+
+One Vertex Per Cube: Naive Surface Nets scans each tiny cube in the grid. Whenever a cube has both solid and empty corners, it places a single vertex inside that cube by averaging where the surface crosses the edges.
+
+Stitching the Skin: The algorithm connects neighboring vertices into quads (two triangles each), instantly wrapping a smooth, organic shell around the math.
+
+Sub-Millisecond Rebuilds: When you tap to mine or build, a simple loop steps along your touch ray until it hits a negative number, tweaks the numbers in a small sphere, and regenerates the ~2,000 triangles in under a millisecond.
+
+It feels like magic because you are only rendering the outer skin of a tiny math grid, completely skipping textures, physics engines, and heavy lookup tables.
+
+If you want to push this tech further, let me know if you'd like to explore:
+
+Chunking & LOD (how games like No Man's Sky scale this up to massive planets)
+
+Dual Contouring (a variation that allows sharp, flat surfaces for caves and bases)
+
+Adding gameplay (walking on the planet, jetpack jump, and base building)
+
